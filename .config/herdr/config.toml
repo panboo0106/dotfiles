@@ -1,0 +1,34 @@
+onboarding = false
+
+[ui]
+status_indicators = "symbols"
+
+[theme]
+name = "solarized"
+auto_switch = false
+
+[ui.sound]
+enabled = true
+
+[ui.toast]
+delivery = "off"
+
+[[keys.command]]
+key = "prefix+f"
+type = "popup"
+command = "~/.local/bin/md-pick --from-pane"
+width = "88%"
+height = "88%"
+
+[[keys.command]]
+key = "prefix+m"
+type = "popup"
+command = "~/.local/bin/md-pick"
+width = "88%"
+height = "88%"
+
+[[keys.command]]
+key = "prefix+shift+m"
+type = "pane"
+command = "~/.local/bin/md-pick"
+
