@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Quickly pick and view Markdown (or conversation-mentioned) files in nvim -R."""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import unquote, urlparse
+
+# Ensure Homebrew & user bins are ahead of system defaults (kitty launches with minimal PATH).
+EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
+os.environ["PATH"] = ":".join(EXTRA_PATHS + [os.environ.get("PATH", "")])
+
+EXCLUDES = [".git", "node_modules", "target", ".venv", "dist", "build", ".next", "vendor", ".cache"]
+PATH_PATTERNS = re.compile(
+    "|".join(
+        [
+            r"file://[^\s\)\]>'\"`]+",
+            r"(?:~|\.{1,2})?/[^\s\)\]>'\"`,;，。、：；！？（）【】《》]+",
+            r"[A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.@-]+)+(?::\d+(?:-\d+)?)?(?:#L?\d+(?:-L?\d+)?)?",
+            r"\b[A-Za-z0-9_.-]+\.(?:md|markdown|txt|toml|yaml|yml|json|lua|sh|py|go|rs|ts|tsx|js|jsx|conf)\b(?::\d+(?:-\d+)?)?",
+        ]
+    )
+)
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+
+def open_in_nvim(filepath, line=""):
+    args = ["nvim", "-R"]
+    if line and line.isdigit() and int(line) > 0:
+        args.append("+{}".format(line))
+    args.extend(["-c", "nnoremap <buffer> q <cmd>q<cr>", "--", filepath])
+    os.execvp("nvim", args)
+
+
+def herdr_focused_pane():
+    try:
+        out = subprocess.check_output(
+            ["herdr", "pane", "list"], stderr=subprocess.DEVNULL, text=True, timeout=2
+        )
+        panes = json.loads(out).get("result", {}).get("panes", [])
+    except Exception:
+        return None
+    for p in panes:
+        if p.get("focused"):
+            return p
+    pid = os.environ.get("HERDR_PANE_ID", "")
+    if pid:
+        for p in panes:
+            if p.get("pane_id") == pid:
+                return p
+    return None
+
+
+def git_root(directory):
+    if not directory or not os.path.isdir(directory):
+        return ""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=1,
+        ).strip()
+    except Exception:
+        return ""
+
+
+def parse_raw_path(raw):
+    raw = raw.strip().strip("`'\"<>()[]").rstrip(".,;:")
+    if not raw or raw.startswith(("http://", "https://", "ftp://")):
+        return "", ""
+    line = ""
+    if raw.startswith("file://"):
+        u = urlparse(raw)
+        path = unquote(u.path)
+        if u.fragment:
+            m = re.match(r"L?(\d+)", u.fragment)
+            if m:
+                line = m.group(1)
+    else:
+        path = raw
+        m = re.search(r"#L?(\d+)(?:-L?\d+)?$", path)
+        if m:
+            line = m.group(1)
+            path = path[: m.start()]
+        else:
+            m = re.search(r":(\d+)(?:-\d+)?$", path)
+            if m:
+                line = m.group(1)
+                path = path[: m.start()]
+    return os.path.expanduser(path), line
+
+
+CJK_PUNCT_RE = re.compile(r"[（），。、：；！？【】《》“”‘’]")
+
+
+def _resolve_once(raw, bases):
+    path, line = parse_raw_path(raw)
+    if not path:
+        return "", "", ""
+    candidates = [path] if os.path.isabs(path) else [os.path.join(b, path) for b in bases if b]
+    for c in candidates:
+        if os.path.isfile(c):
+            return "FILE", os.path.normpath(c), line
+    for c in candidates:
+        if os.path.isdir(c):
+            return "DIR", os.path.normpath(c), ""
+    return "MISSING", path, ""
+
+
+def resolve_candidate(raw, bases):
+    kind, resolved, line = _resolve_once(raw, bases)
+    if kind in ("FILE", "DIR"):
+        return kind, resolved, line
+    # Kitty `hints --type path` does not stop at Chinese punctuation (e.g. `foo.conf（herdr`).
+    trimmed = raw.strip().lstrip("（【《“‘`'\"<([")
+    m = CJK_PUNCT_RE.search(trimmed)
+    if m:
+        trimmed = trimmed[: m.start()]
+    if trimmed and trimmed != raw:
+        kind2, resolved2, line2 = _resolve_once(trimmed, bases)
+        if kind2 in ("FILE", "DIR"):
+            return kind2, resolved2, line2
+    return kind, resolved, line
+
+
+def run_fzf(lines, prompt, header, preview, extra_args=None):
+    cmd = [
+        "fzf",
+        "--height=100%",
+        "--reverse",
+        "--prompt={}".format(prompt),
+        "--header={}".format(header),
+        "--preview={}".format(preview),
+        "--preview-window=right:60%:wrap",
+    ]
+    if extra_args:
+        cmd.extend(extra_args)
+    payload = ("\n".join(lines) + "\n") if lines else ""
+    proc = subprocess.run(cmd, input=payload, text=True, stdout=subprocess.PIPE)
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.rstrip("\n")
+
+
+def pick_from_pane():
+    pane = herdr_focused_pane()
+    items = []
+    if pane:
+        pane_id = pane["pane_id"]
+        cwd = pane.get("foreground_cwd") or pane.get("cwd") or os.getcwd()
+        groot = git_root(cwd)
+        bases = [b for b in (cwd, groot) if b]
+        try:
+            text = subprocess.check_output(
+                ["herdr", "pane", "read", pane_id, "--source", "recent-unwrapped", "--lines", "500"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            )
+        except Exception:
+            text = ""
+
+        text = ANSI_RE.sub("", text)
+        home = os.path.expanduser("~")
+        seen = set()
+        for row in reversed(text.splitlines()):
+            for m in reversed(list(PATH_PATTERNS.finditer(row))):
+                kind, resolved, line = resolve_candidate(m.group(0), bases)
+                if kind != "FILE":
+                    continue
+                key = os.path.realpath(resolved)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if cwd and (resolved == cwd or resolved.startswith(cwd.rstrip("/") + "/")):
+                    disp = os.path.relpath(resolved, cwd)
+                elif resolved.startswith(home + "/"):
+                    disp = "~/" + resolved[len(home) + 1 :]
+                else:
+                    disp = resolved
+                if line:
+                    disp = "{}:{}".format(disp, line)
+                items.append("{}\t{}\t{}".format(disp, resolved, line))
+
+    header = (
+        "Files from conversation (most recent first) · Enter: open in nvim (q to quit) · Esc: cancel"
+        if items
+        else "No existing file paths found in recent conversation · Esc to close"
+    )
+    preview = (
+        'if [ -n "{3}" ]; then '
+        "bat --style=plain --color=always --highlight-line {3} --line-range :160 -- {2}; "
+        "else bat --style=plain --color=always --line-range :120 -- {2}; fi"
+    )
+    selected = run_fzf(items, "conv> ", header, preview, ["--delimiter=\t", "--with-nth=1"])
+    if not selected:
+        sys.exit(0)
+    parts = selected.split("\t")
+    open_in_nvim(parts[1], parts[2] if len(parts) > 2 else "")
+
+
+def pick_markdown_in_dir(search_dir):
+    cmd = ["fd", "-t", "f", "-e", "md", "-e", "markdown", "-HI"]
+    for ex in EXCLUDES:
+        cmd.extend(["-E", ex])
+    cmd.extend([".", search_dir])
+    try:
+        out = subprocess.check_output(cmd, stderr=subprocess.DEVNULL, text=True)
+    except Exception:
+        out = ""
+
+    entries = []
+    for p in out.splitlines():
+        try:
+            entries.append((os.path.getmtime(p), p))
+        except OSError:
+            pass
+    entries.sort(key=lambda x: x[0], reverse=True)
+    files = [p for _, p in entries]
+
+    header = (
+        "Sorted by mtime (newest first) · Enter: open (q to quit) · Esc: cancel"
+        if files
+        else "No Markdown files under {} · Esc to close".format(search_dir)
+    )
+    selected = run_fzf(
+        files,
+        "md> ",
+        header,
+        "bat --style=plain --color=always --line-range :120 -- {}",
+    )
+    if selected:
+        open_in_nvim(selected)
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--from-pane":
+        pick_from_pane()
+        return
+
+    search_dir = "."
+    if args:
+        pane = herdr_focused_pane()
+        fcwd = (pane.get("foreground_cwd") or pane.get("cwd") or "") if pane else ""
+        bases = [fcwd, git_root(fcwd), os.getcwd()]
+        kind, resolved, line = resolve_candidate(args[0], bases)
+        if kind == "FILE":
+            open_in_nvim(resolved, line)
+        elif kind == "DIR":
+            search_dir = resolved
+        else:
+            sys.stderr.write("md-pick: file not found: {}\nPress Enter to close...".format(args[0]))
+            sys.stderr.flush()
+            try:
+                input()
+            except EOFError:
+                pass
+            sys.exit(1)
+
+    pick_markdown_in_dir(search_dir)
+
+
+if __name__ == "__main__":
+    main()

@@ -22,7 +22,10 @@
 .claude.json
 .claude.json.backup*
 .docker/
-.local/
+.local/*
+!.local/bin/
+.local/bin/*
+!.local/bin/md-pick
 .npm/
 .nvm/
 .orbstack/
@@ -74,6 +77,8 @@
 .config/zed/*.minimal
 .config/coding/
 .config/fontconfig/
+.config/herdr/*
+!.config/herdr/config.toml
 .config/mise/conf.d/
 .config/mole/
 .config/obsidian/
