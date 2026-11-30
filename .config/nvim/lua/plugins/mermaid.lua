@@ -3,6 +3,9 @@
 -- .md files:  diagram.nvim → image.nvim (Kitty inline)
 -- Large/any:  kevalin/mermaid.nvim → browser preview
 
+-- 复用本机 Google Chrome 供 mmdc/puppeteer 渲染（免下载独立 Chromium）。
+-- 注意：每台设备的 Chrome 安装位置可能不同（macOS 通常在 /Applications，Linux 常见 /usr/bin/google-chrome 或 chromium），
+-- 迁移到新设备时需同步检查并修改下方 chrome 路径与 ~/.config/nvim/puppeteer.config.json 中的 executablePath。
 local chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 local puppeteer_cfg = vim.fn.expand("~/.config/nvim/puppeteer.config.json")
 local NODE_LIMIT = 12 -- diagrams with more nodes → browser only
@@ -66,7 +69,7 @@ return {
         desc = "Mermaid: 智能预览",
       },
       { "<leader>kmo", "<cmd>MermaidPreview<cr>", desc = "Mermaid: 浏览器打开" },
-      { "<leader>kmc", "<cmd>MermaidStop<cr>",    desc = "Mermaid: 关闭浏览器" },
+      { "<leader>kmc", "<cmd>MermaidPreviewStop<cr>", desc = "Mermaid: 关闭浏览器" },
     },
     opts = {
       preview = {
