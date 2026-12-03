@@ -215,10 +215,10 @@ def launch_new_drawer(tab, source_win, filepath, start_line, end_line):
     if tab.get("layout") != "splits":
         kitten_rc(["goto-layout", "--match", f"id:{tab_id}", "splits"])
 
-    sock_dir = os.path.join(tempfile.gettempdir(), f"term-drawer-{os.getuid()}")
+    sock_dir = os.path.join(tempfile.gettempdir(), f"td-{os.getuid()}")
     os.makedirs(sock_dir, mode=0o700, exist_ok=True)
     os.chmod(sock_dir, 0o700)
-    sock = os.path.join(sock_dir, f"kitty-drawer-{os.getpid()}-{tab_id}.nvim.sock")
+    sock = os.path.join(sock_dir, f"k-{os.getpid()}-{tab_id}.sock")
     if os.path.exists(sock):
         try:
             os.remove(sock)
@@ -298,7 +298,7 @@ def main():
         sys.stderr.write(f"kitty-drawer: file not found: {raw_args[0]}\n")
         sys.exit(1)
 
-    action = media_dispatch.resolve_action(filepath, mode=mode)
+    action = media_dispatch.resolve_action(filepath, mode=mode, kitty_graphics=True)
     if action == "open":
         media_dispatch.open_external(filepath)
         return

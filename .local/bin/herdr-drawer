@@ -126,7 +126,7 @@ def resolve_target(raw, pane):
 
 
 def private_sock_dir():
-    d = os.path.join(tempfile.gettempdir(), f"term-drawer-{os.getuid()}")
+    d = os.path.join(tempfile.gettempdir(), f"td-{os.getuid()}")
     os.makedirs(d, mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
     return d
@@ -134,7 +134,7 @@ def private_sock_dir():
 
 def drawer_sock_for_tab(tab_id):
     safe = re.sub(r"[^A-Za-z0-9_.-]", "_", tab_id)
-    return os.path.join(private_sock_dir(), f"herdr-drawer-{safe}.nvim.sock")
+    return os.path.join(private_sock_dir(), f"h-{safe}.sock")
 
 
 def nvim_server_alive(sock):
@@ -285,7 +285,7 @@ def main():
         sys.stderr.write(f"herdr-drawer: file not found: {raw_args[0]}\n")
         sys.exit(1)
 
-    action = media_dispatch.resolve_action(filepath, mode=mode)
+    action = media_dispatch.resolve_action(filepath, mode=mode, kitty_graphics=True)
     if action == "open":
         media_dispatch.open_external(filepath)
         return

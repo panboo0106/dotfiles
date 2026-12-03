@@ -41,9 +41,12 @@ def is_raster_image(filepath):
 def supports_kitty_graphics():
     return bool(
         os.environ.get("KITTY_WINDOW_ID")
+        or os.environ.get("KITTY_LISTEN_ON")
+        or os.environ.get("KITTY_PID")
         or os.environ.get("TERM") == "xterm-kitty"
         or os.environ.get("TERM_PROGRAM") in ("ghostty", "herdr")
         or os.environ.get("HERDR_ENV")
+        or os.environ.get("HERDR_PANE_ID")
         or os.environ.get("GHOSTTY_RESOURCES_DIR")
     )
 
@@ -105,13 +108,14 @@ def is_small_image(filepath, dims=None):
     return w <= SMALL_IMAGE_MAX_WIDTH and h <= SMALL_IMAGE_MAX_HEIGHT
 
 
-def resolve_action(filepath, mode="auto", dims=None):
+def resolve_action(filepath, mode="auto", dims=None, kitty_graphics=None):
     """Return one of 'nvim', 'icat', or 'open' for filepath under mode ('auto'|'open'|'terminal')."""
+    can_icat = (supports_kitty_graphics() if kitty_graphics is None else bool(kitty_graphics)) and bool(_find_kitten())
     if mode == "open":
         return "open"
     if mode == "terminal":
         if is_image(filepath):
-            return "icat" if (supports_kitty_graphics() and _find_kitten()) else "open"
+            return "icat" if can_icat else "open"
         return "nvim"
 
     # mode == "auto"
@@ -119,7 +123,7 @@ def resolve_action(filepath, mode="auto", dims=None):
     if ext in HTML_EXTS or ext in VECTOR_IMAGE_EXTS:
         return "open"
     if ext in RASTER_IMAGE_EXTS:
-        if is_small_image(filepath, dims=dims) and supports_kitty_graphics() and _find_kitten():
+        if is_small_image(filepath, dims=dims) and can_icat:
             return "icat"
         return "open"
     return "nvim"
