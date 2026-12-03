@@ -26,7 +26,10 @@ end
 
 function M.supports_kitty_images()
   return vim.fn.has("win32") ~= 1 and (
-    vim.env.KITTY_WINDOW_ID ~= nil or vim.env.TERM == "xterm-kitty" or vim.env.TERM_PROGRAM == "ghostty"
+    vim.env.KITTY_WINDOW_ID ~= nil
+      or vim.env.TERM == "xterm-kitty"
+      or vim.env.TERM_PROGRAM == "ghostty"
+      or vim.env.TERM_PROGRAM == "herdr"
   )
 end
 

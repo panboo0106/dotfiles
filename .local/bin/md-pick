@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Quickly pick and view Markdown (or conversation-mentioned) files in nvim -R."""
+"""Quickly pick and view Markdown, images, HTML, or conversation-mentioned files."""
 
 import json
 import os
@@ -12,6 +12,11 @@ from urllib.parse import unquote, urlparse
 EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
 os.environ["PATH"] = ":".join(EXTRA_PATHS + [os.environ.get("PATH", "")])
 
+TERM_DRAWER_DIR = os.path.expanduser("~/.local/share/term-drawer")
+if TERM_DRAWER_DIR not in sys.path:
+    sys.path.insert(0, TERM_DRAWER_DIR)
+import media_dispatch  # noqa: E402
+
 EXCLUDES = [".git", "node_modules", "target", ".venv", "dist", "build", ".next", "vendor", ".cache"]
 PATH_PATTERNS = re.compile(
     "|".join(
@@ -19,14 +24,31 @@ PATH_PATTERNS = re.compile(
             r"file://[^\s\)\]>'\"`]+",
             r"(?:~|\.{1,2})?/[^\s\)\]>'\"`,;，。、：；！？（）【】《》]+",
             r"[A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.@-]+)+(?::\d+(?:-\d+)?)?(?:#L?\d+(?:-L?\d+)?)?",
-            r"\b[A-Za-z0-9_.-]+\.(?:md|markdown|txt|toml|yaml|yml|json|lua|sh|py|go|rs|ts|tsx|js|jsx|conf)\b(?::\d+(?:-\d+)?)?",
+            r"\b[A-Za-z0-9_.-]+\.(?:md|markdown|mmd|html|htm|svg|png|jpg|jpeg|gif|webp|avif|txt|toml|yaml|yml|json|lua|sh|py|go|rs|ts|tsx|js|jsx|conf)\b(?::\d+(?:-\d+)?)?",
         ]
     )
 )
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
-def open_in_nvim(filepath, line=""):
+def open_target(filepath, line="", use_drawer=False, mode="auto"):
+    action = media_dispatch.resolve_action(filepath, mode=mode)
+    if action == "open":
+        media_dispatch.open_external(filepath)
+        return
+    if use_drawer:
+        drawer_args = ["herdr-drawer"]
+        if mode == "open":
+            drawer_args.append("--open")
+        elif mode == "terminal":
+            drawer_args.append("--terminal")
+        target = "{}:{}".format(filepath, line) if (line and line.isdigit() and int(line) > 0) else filepath
+        drawer_args.append(target)
+        subprocess.check_call(drawer_args)
+        return
+    if action == "icat":
+        media_dispatch.view_image_in_terminal(filepath)
+        return
     args = ["nvim", "-R"]
     if line and line.isdigit() and int(line) > 0:
         args.append("+{}".format(line))
@@ -131,6 +153,7 @@ def run_fzf(lines, prompt, header, preview, extra_args=None):
         "fzf",
         "--height=100%",
         "--reverse",
+        "--expect=ctrl-r,ctrl-v,ctrl-o,ctrl-t",
         "--prompt={}".format(prompt),
         "--header={}".format(header),
         "--preview={}".format(preview),
@@ -141,11 +164,16 @@ def run_fzf(lines, prompt, header, preview, extra_args=None):
     payload = ("\n".join(lines) + "\n") if lines else ""
     proc = subprocess.run(cmd, input=payload, text=True, stdout=subprocess.PIPE)
     if proc.returncode != 0:
-        return ""
-    return proc.stdout.rstrip("\n")
+        return "", ""
+    out_lines = proc.stdout.splitlines()
+    if not out_lines:
+        return "", ""
+    key = out_lines[0]
+    selected = out_lines[1] if len(out_lines) > 1 else ""
+    return key, selected
 
 
-def pick_from_pane():
+def pick_from_pane(use_drawer=False):
     pane = herdr_focused_pane()
     items = []
     if pane:
@@ -185,25 +213,35 @@ def pick_from_pane():
                     disp = "{}:{}".format(disp, line)
                 items.append("{}\t{}\t{}".format(disp, resolved, line))
 
+    action_hint = (
+        "Enter: drawer · Ctrl-O: open · Ctrl-T: terminal"
+        if use_drawer
+        else "Enter: smart · Ctrl-R: drawer · Ctrl-O: open · Ctrl-T: terminal"
+    )
     header = (
-        "Files from conversation (most recent first) · Enter: open in nvim (q to quit) · Esc: cancel"
+        "Files from conversation (most recent first) · {} · Esc: cancel".format(action_hint)
         if items
         else "No existing file paths found in recent conversation · Esc to close"
     )
-    preview = (
-        'if [ -n "{3}" ]; then '
-        "bat --style=plain --color=always --highlight-line {3} --line-range :160 -- {2}; "
-        "else bat --style=plain --color=always --line-range :120 -- {2}; fi"
-    )
-    selected = run_fzf(items, "conv> ", header, preview, ["--delimiter=\t", "--with-nth=1"])
+    preview = "~/.local/bin/md-pick --preview {2} {3}"
+    key, selected = run_fzf(items, "conv> ", header, preview, ["--delimiter=\t", "--with-nth=1"])
     if not selected:
         sys.exit(0)
     parts = selected.split("\t")
-    open_in_nvim(parts[1], parts[2] if len(parts) > 2 else "")
+    mode = "open" if key == "ctrl-o" else ("terminal" if key == "ctrl-t" else "auto")
+    open_target(
+        parts[1],
+        parts[2] if len(parts) > 2 else "",
+        use_drawer=use_drawer or (key in ("ctrl-r", "ctrl-v")),
+        mode=mode,
+    )
 
 
-def pick_markdown_in_dir(search_dir):
-    cmd = ["fd", "-t", "f", "-e", "md", "-e", "markdown", "-HI"]
+def pick_markdown_in_dir(search_dir, use_drawer=False, default_mode="auto"):
+    cmd = ["fd", "-t", "f"]
+    for ext in media_dispatch.RENDERABLE_SCAN_EXTS:
+        cmd.extend(["-e", ext])
+    cmd.append("-HI")
     for ex in EXCLUDES:
         cmd.extend(["-E", ex])
     cmd.extend([".", search_dir])
@@ -221,25 +259,56 @@ def pick_markdown_in_dir(search_dir):
     entries.sort(key=lambda x: x[0], reverse=True)
     files = [p for _, p in entries]
 
-    header = (
-        "Sorted by mtime (newest first) · Enter: open (q to quit) · Esc: cancel"
-        if files
-        else "No Markdown files under {} · Esc to close".format(search_dir)
+    action_hint = (
+        "Enter: drawer · Ctrl-O: open · Ctrl-T: terminal"
+        if use_drawer
+        else "Enter: smart · Ctrl-R: drawer · Ctrl-O: open · Ctrl-T: terminal"
     )
-    selected = run_fzf(
+    header = (
+        "Markdown & images (newest first) · {} · Esc: cancel".format(action_hint)
+        if files
+        else "No Markdown/image files under {} · Esc to close".format(search_dir)
+    )
+    key, selected = run_fzf(
         files,
-        "md> ",
+        "pick> ",
         header,
-        "bat --style=plain --color=always --line-range :120 -- {}",
+        "~/.local/bin/md-pick --preview {}",
     )
     if selected:
-        open_in_nvim(selected)
+        mode = "open" if key == "ctrl-o" else ("terminal" if key == "ctrl-t" else default_mode)
+        open_target(selected, use_drawer=use_drawer or (key in ("ctrl-r", "ctrl-v")), mode=mode)
 
 
 def main():
     args = sys.argv[1:]
+    if args and args[0] == "--preview":
+        filepath = args[1] if len(args) > 1 else ""
+        line = args[2] if len(args) > 2 else ""
+        media_dispatch.render_fzf_preview(filepath, line)
+        return
+    if args and args[0] == "--view-image":
+        if len(args) < 2:
+            sys.exit(2)
+        media_dispatch.view_image_in_terminal(args[1])
+        return
+
+    use_drawer = False
+    mode = "auto"
+    filtered = []
+    for a in args:
+        if a == "--drawer":
+            use_drawer = True
+        elif a == "--open":
+            mode = "open"
+        elif a == "--terminal":
+            mode = "terminal"
+        else:
+            filtered.append(a)
+    args = filtered
+
     if args and args[0] == "--from-pane":
-        pick_from_pane()
+        pick_from_pane(use_drawer=use_drawer)
         return
 
     search_dir = "."
@@ -249,7 +318,8 @@ def main():
         bases = [fcwd, git_root(fcwd), os.getcwd()]
         kind, resolved, line = resolve_candidate(args[0], bases)
         if kind == "FILE":
-            open_in_nvim(resolved, line)
+            open_target(resolved, line, use_drawer=use_drawer, mode=mode)
+            return
         elif kind == "DIR":
             search_dir = resolved
         else:
@@ -261,7 +331,7 @@ def main():
                 pass
             sys.exit(1)
 
-    pick_markdown_in_dir(search_dir)
+    pick_markdown_in_dir(search_dir, use_drawer=use_drawer, default_mode=mode)
 
 
 if __name__ == "__main__":
