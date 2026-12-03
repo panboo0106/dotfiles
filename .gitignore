@@ -26,6 +26,14 @@
 !.local/bin/
 .local/bin/*
 !.local/bin/md-pick
+!.local/bin/kitty-drawer
+!.local/bin/herdr-drawer
+!.local/share/
+.local/share/*
+!.local/share/term-drawer/
+.local/share/term-drawer/*
+!.local/share/term-drawer/drawer.lua
+!.local/share/term-drawer/media_dispatch.py
 .npm/
 .nvm/
 .orbstack/

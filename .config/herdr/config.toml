@@ -21,6 +21,13 @@ width = "88%"
 height = "88%"
 
 [[keys.command]]
+key = "prefix+r"
+type = "popup"
+command = "~/.local/bin/md-pick --from-pane --drawer"
+width = "88%"
+height = "88%"
+
+[[keys.command]]
 key = "prefix+m"
 type = "popup"
 command = "~/.local/bin/md-pick"
