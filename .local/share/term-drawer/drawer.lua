@@ -21,10 +21,11 @@ local function tab_label(buf)
     return "[No Name]"
   end
   local base = vim.fn.fnamemodify(name, ":t")
-  if #base > 24 then
-    base = base:sub(1, 10) .. "…" .. base:sub(-11)
+  local char_len = vim.fn.strcharlen(base)
+  if char_len > 24 then
+    base = vim.fn.strcharpart(base, 0, 10) .. "…" .. vim.fn.strcharpart(base, char_len - 11)
   end
-  return base
+  return (base:gsub("%%", "%%%%"))
 end
 
 function _G.DrawerTabline()
@@ -40,8 +41,16 @@ function _G.DrawerTabline()
   return table.concat(parts)
 end
 
-vim.opt.tabline = "%!v:lua.DrawerTabline()"
-vim.opt.statusline = " %t %=%l/%L  j/k scroll · / find · Tab next · q close · Q close all "
+local DRAWER_STATUSLINE = " %t %=%l/%L  j/k scroll · / find · Tab next · q close · Q close all "
+
+local function apply_drawer_chrome()
+  vim.opt.showtabline = 2
+  vim.opt.laststatus = 3
+  vim.opt.tabline = "%!v:lua.DrawerTabline()"
+  vim.opt.statusline = DRAWER_STATUSLINE
+end
+
+apply_drawer_chrome()
 
 local function clear_highlights(buf)
   if vim.api.nvim_buf_is_valid(buf) then
@@ -138,6 +147,13 @@ function _G.DrawerOpenB64(b64)
 end
 
 local group = vim.api.nvim_create_augroup("TermDrawer", { clear = true })
+vim.api.nvim_create_autocmd("User", {
+  group = group,
+  pattern = "VeryLazy",
+  callback = function()
+    vim.schedule(apply_drawer_chrome)
+  end,
+})
 vim.api.nvim_create_autocmd("BufEnter", {
   group = group,
   callback = function(ev)

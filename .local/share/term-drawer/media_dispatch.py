@@ -38,13 +38,32 @@ def is_raster_image(filepath):
     return file_ext(filepath) in RASTER_IMAGE_EXTS
 
 
+def supports_kitty_graphics():
+    return bool(
+        os.environ.get("KITTY_WINDOW_ID")
+        or os.environ.get("TERM") == "xterm-kitty"
+        or os.environ.get("TERM_PROGRAM") in ("ghostty", "herdr")
+        or os.environ.get("HERDR_ENV")
+        or os.environ.get("GHOSTTY_RESOURCES_DIR")
+    )
+
+
+def _find_kitten():
+    found = shutil.which("kitten")
+    if found:
+        return found
+    fallback = os.path.expanduser("~/.local/bin/kitten")
+    return fallback if os.path.exists(fallback) else ""
+
+
 def image_dimensions(filepath):
     """Return (width, height) in pixels, or (None, None) if unavailable."""
-    ext = file_ext(filepath)
+    abs_path = os.path.abspath(filepath)
+    ext = file_ext(abs_path)
     if ext in RASTER_IMAGE_EXTS and os.path.exists("/usr/bin/sips"):
         try:
             out = subprocess.check_output(
-                ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", filepath],
+                ["/usr/bin/sips", "-g", "pixelWidth", "-g", "pixelHeight", abs_path],
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=2,
@@ -62,12 +81,13 @@ def image_dimensions(filepath):
     if magick:
         try:
             out = subprocess.check_output(
-                [magick, "identify", "-format", "%w %h", f"{filepath}[0]"],
+                [magick, "identify", "-format", "%w %h\n", "--", abs_path],
                 stderr=subprocess.DEVNULL,
                 text=True,
                 timeout=3,
             ).strip()
-            parts = out.split()
+            first = out.splitlines()[0] if out else ""
+            parts = first.split()
             if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
                 return int(parts[0]), int(parts[1])
         except Exception:
@@ -76,39 +96,33 @@ def image_dimensions(filepath):
     return None, None
 
 
-def is_small_image(filepath):
+def is_small_image(filepath, dims=None):
     if not is_raster_image(filepath):
         return False
-    w, h = image_dimensions(filepath)
+    w, h = dims if dims is not None else image_dimensions(filepath)
     if w is None or h is None:
         return False
     return w <= SMALL_IMAGE_MAX_WIDTH and h <= SMALL_IMAGE_MAX_HEIGHT
 
 
-def resolve_action(filepath, mode="auto"):
+def resolve_action(filepath, mode="auto", dims=None):
     """Return one of 'nvim', 'icat', or 'open' for filepath under mode ('auto'|'open'|'terminal')."""
     if mode == "open":
         return "open"
     if mode == "terminal":
-        return "icat" if is_image(filepath) else "nvim"
+        if is_image(filepath):
+            return "icat" if (supports_kitty_graphics() and _find_kitten()) else "open"
+        return "nvim"
 
     # mode == "auto"
     ext = file_ext(filepath)
     if ext in HTML_EXTS or ext in VECTOR_IMAGE_EXTS:
         return "open"
     if ext in RASTER_IMAGE_EXTS:
-        return "icat" if is_small_image(filepath) else "open"
+        if is_small_image(filepath, dims=dims) and supports_kitty_graphics() and _find_kitten():
+            return "icat"
+        return "open"
     return "nvim"
-
-
-def supports_kitty_graphics():
-    return bool(
-        os.environ.get("KITTY_WINDOW_ID")
-        or os.environ.get("TERM") == "xterm-kitty"
-        or os.environ.get("TERM_PROGRAM") in ("ghostty", "herdr")
-        or os.environ.get("HERDR_ENV")
-        or os.environ.get("GHOSTTY_RESOURCES_DIR")
-    )
 
 
 def format_size(num_bytes):
@@ -120,7 +134,7 @@ def format_size(num_bytes):
 
 
 def open_external(filepath):
-    subprocess.check_call(["open", filepath])
+    subprocess.check_call(["open", os.path.abspath(filepath)])
 
 
 def _terminal_size():
@@ -154,18 +168,19 @@ def _read_single_key():
 
 def view_image_in_terminal(filepath):
     """Display image via kitten icat in current terminal; press 'o' for Preview, any other key to close."""
-    kitten = shutil.which("kitten") or "/Users/leo/.local/bin/kitten"
-    if not os.path.exists(kitten):
-        open_external(filepath)
+    abs_path = os.path.abspath(filepath)
+    kitten = _find_kitten()
+    if not kitten or not supports_kitty_graphics():
+        open_external(abs_path)
         return
 
-    w, h = image_dimensions(filepath)
+    w, h = image_dimensions(abs_path)
     try:
-        fsize = format_size(os.path.getsize(filepath))
+        fsize = format_size(os.path.getsize(abs_path))
     except OSError:
         fsize = ""
     dim_txt = f"{w}×{h}" if (w and h) else "unknown"
-    meta = " · ".join(p for p in (os.path.basename(filepath), dim_txt, fsize) if p)
+    meta = " · ".join(p for p in (os.path.basename(abs_path), dim_txt, fsize) if p)
 
     cols, rows = _terminal_size()
     img_rows = max(4, rows - 2)
@@ -176,7 +191,7 @@ def view_image_in_terminal(filepath):
     sys.stdout.flush()
 
     rc = subprocess.run(
-        [kitten, "icat", "--clear", "--align=center", f"--place={place}", filepath],
+        [kitten, "icat", "--clear", "--stdin=no", "--align=center", f"--place={place}", "--", abs_path],
         check=False,
     ).returncode
     if rc != 0:
@@ -188,9 +203,9 @@ def view_image_in_terminal(filepath):
     except Exception:
         key = ""
 
-    subprocess.run([kitten, "icat", "--clear"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    subprocess.run([kitten, "icat", "--clear", "--stdin=no"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     if key in ("o", "O"):
-        open_external(filepath)
+        open_external(abs_path)
 
 
 def render_fzf_preview(filepath, line=""):
@@ -198,27 +213,28 @@ def render_fzf_preview(filepath, line=""):
     if not filepath or not os.path.isfile(filepath):
         print(f"File not found: {filepath}")
         return
+    abs_path = os.path.abspath(filepath)
 
-    if is_image(filepath):
-        w, h = image_dimensions(filepath)
+    if is_image(abs_path):
+        w, h = image_dimensions(abs_path)
         try:
-            fsize = format_size(os.path.getsize(filepath))
+            fsize = format_size(os.path.getsize(abs_path))
         except OSError:
             fsize = ""
-        action = resolve_action(filepath, "auto")
+        action = resolve_action(abs_path, "auto", dims=(w, h))
         default_hint = "Enter: 终端看图" if action == "icat" else "Enter: 系统打开"
         dim_txt = f"{w}×{h}" if (w and h) else "vector/unknown"
-        print(f"{os.path.basename(filepath)} · {dim_txt} · {fsize} · {default_hint} · Ctrl-O: open · Ctrl-T: icat")
+        print(f"{os.path.basename(abs_path)} · {dim_txt} · {fsize} · {default_hint} · Ctrl-O: open · Ctrl-T: icat")
         sys.stdout.flush()
 
-        kitten = shutil.which("kitten") or "/Users/leo/.local/bin/kitten"
+        kitten = _find_kitten()
         cols = int(os.environ.get("FZF_PREVIEW_COLUMNS") or "0")
         rows = int(os.environ.get("FZF_PREVIEW_LINES") or "0")
         if cols <= 0 or rows <= 0:
             cols, rows = _terminal_size()
         img_rows = max(4, rows - 2)
 
-        if supports_kitty_graphics() and os.path.exists(kitten):
+        if supports_kitty_graphics() and kitten:
             proc = subprocess.run(
                 [
                     kitten,
@@ -228,7 +244,8 @@ def render_fzf_preview(filepath, line=""):
                     "--unicode-placeholder",
                     "--stdin=no",
                     f"--place={cols}x{img_rows}@0x0",
-                    filepath,
+                    "--",
+                    abs_path,
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
@@ -240,8 +257,8 @@ def render_fzf_preview(filepath, line=""):
                 return
         return
 
-    if is_html(filepath):
-        print(f"{os.path.basename(filepath)} · HTML · Enter: 浏览器打开 · Ctrl-T: nvim 看源码")
+    if is_html(abs_path):
+        print(f"{os.path.basename(abs_path)} · HTML · Enter: 浏览器打开 · Ctrl-T: nvim 看源码")
         sys.stdout.flush()
 
     bat = shutil.which("bat")
@@ -251,10 +268,10 @@ def render_fzf_preview(filepath, line=""):
             cmd.extend(["--highlight-line", line, "--line-range", ":160"])
         else:
             cmd.extend(["--line-range", ":120"])
-        cmd.extend(["--", filepath])
+        cmd.extend(["--", abs_path])
         subprocess.run(cmd, check=False)
     else:
-        with open(filepath, "r", errors="replace") as f:
+        with open(abs_path, "r", errors="replace") as f:
             for idx, text_line in enumerate(f):
                 if idx >= 120:
                     break

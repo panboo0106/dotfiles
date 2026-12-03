@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from urllib.parse import unquote, urlparse
 
 EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
@@ -214,7 +215,10 @@ def launch_new_drawer(tab, source_win, filepath, start_line, end_line):
     if tab.get("layout") != "splits":
         kitten_rc(["goto-layout", "--match", f"id:{tab_id}", "splits"])
 
-    sock = f"/tmp/kitty-drawer-{os.getpid()}-{tab_id}.nvim.sock"
+    sock_dir = os.path.join(tempfile.gettempdir(), f"term-drawer-{os.getuid()}")
+    os.makedirs(sock_dir, mode=0o700, exist_ok=True)
+    os.chmod(sock_dir, 0o700)
+    sock = os.path.join(sock_dir, f"kitty-drawer-{os.getpid()}-{tab_id}.nvim.sock")
     if os.path.exists(sock):
         try:
             os.remove(sock)

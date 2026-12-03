@@ -31,21 +31,36 @@ PATH_PATTERNS = re.compile(
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
+def _drawer_command():
+    if os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_ENV"):
+        return "herdr-drawer"
+    if (
+        os.environ.get("KITTY_WINDOW_ID")
+        or os.environ.get("KITTY_LISTEN_ON")
+        or os.environ.get("TERM") == "xterm-kitty"
+    ):
+        return "kitty-drawer"
+    return ""
+
+
 def open_target(filepath, line="", use_drawer=False, mode="auto"):
+    filepath = os.path.abspath(filepath)
     action = media_dispatch.resolve_action(filepath, mode=mode)
     if action == "open":
         media_dispatch.open_external(filepath)
         return
     if use_drawer:
-        drawer_args = ["herdr-drawer"]
-        if mode == "open":
-            drawer_args.append("--open")
-        elif mode == "terminal":
-            drawer_args.append("--terminal")
-        target = "{}:{}".format(filepath, line) if (line and line.isdigit() and int(line) > 0) else filepath
-        drawer_args.append(target)
-        subprocess.check_call(drawer_args)
-        return
+        drawer_cmd = _drawer_command()
+        if drawer_cmd:
+            drawer_args = [drawer_cmd]
+            if mode == "open":
+                drawer_args.append("--open")
+            elif mode == "terminal":
+                drawer_args.append("--terminal")
+            target = "{}:{}".format(filepath, line) if (line and line.isdigit() and int(line) > 0) else filepath
+            drawer_args.append(target)
+            subprocess.check_call(drawer_args)
+            return
     if action == "icat":
         media_dispatch.view_image_in_terminal(filepath)
         return
@@ -173,7 +188,7 @@ def run_fzf(lines, prompt, header, preview, extra_args=None):
     return key, selected
 
 
-def pick_from_pane(use_drawer=False):
+def pick_from_pane(use_drawer=False, default_mode="auto"):
     pane = herdr_focused_pane()
     items = []
     if pane:
@@ -228,7 +243,7 @@ def pick_from_pane(use_drawer=False):
     if not selected:
         sys.exit(0)
     parts = selected.split("\t")
-    mode = "open" if key == "ctrl-o" else ("terminal" if key == "ctrl-t" else "auto")
+    mode = "open" if key == "ctrl-o" else ("terminal" if key == "ctrl-t" else default_mode)
     open_target(
         parts[1],
         parts[2] if len(parts) > 2 else "",
@@ -308,7 +323,7 @@ def main():
     args = filtered
 
     if args and args[0] == "--from-pane":
-        pick_from_pane(use_drawer=use_drawer)
+        pick_from_pane(use_drawer=use_drawer, default_mode=mode)
         return
 
     search_dir = "."
