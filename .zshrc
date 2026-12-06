@@ -123,7 +123,7 @@ precmd () {
 # ============================================
 
 # Load private configuration if it exists
-# [[ -f ~/.zshrc.private ]] && source ~/.zshrc.private
+[[ -f ~/.zshrc.private ]] && source ~/.zshrc.private
 
 # Remove problematic rg alias from Claude Code
 unalias rg 2>/dev/null || true
