@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Quickly pick and view Markdown, images, HTML, or conversation-mentioned files."""
 
-import json
 import os
-import re
 import subprocess
 import sys
-from urllib.parse import unquote, urlparse
 
 # Ensure Homebrew & user bins are ahead of system defaults (kitty launches with minimal PATH).
 EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
@@ -16,23 +13,13 @@ TERM_DRAWER_DIR = os.path.expanduser("~/.local/share/term-drawer")
 if TERM_DRAWER_DIR not in sys.path:
     sys.path.insert(0, TERM_DRAWER_DIR)
 import media_dispatch  # noqa: E402
+import path_resolve  # noqa: E402
 
 EXCLUDES = [".git", "node_modules", "target", ".venv", "dist", "build", ".next", "vendor", ".cache"]
-PATH_PATTERNS = re.compile(
-    "|".join(
-        [
-            r"file://[^\s\)\]>'\"`]+",
-            r"(?:~|\.{1,2})?/[^\s\)\]>'\"`,;，。、：；！？（）【】《》]+",
-            r"[A-Za-z0-9_.@-]+(?:/[A-Za-z0-9_.@-]+)+(?::\d+(?:-\d+)?)?(?:#L?\d+(?:-L?\d+)?)?",
-            r"\b[A-Za-z0-9_.-]+\.(?:md|markdown|mmd|html|htm|svg|png|jpg|jpeg|gif|webp|avif|txt|toml|yaml|yml|json|lua|sh|py|go|rs|ts|tsx|js|jsx|conf)\b(?::\d+(?:-\d+)?)?",
-        ]
-    )
-)
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 
 
-def _drawer_command():
-    if os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_ENV"):
+def _drawer_command(in_herdr=False):
+    if in_herdr or os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_ENV"):
         return "herdr-drawer"
     if (
         os.environ.get("KITTY_WINDOW_ID")
@@ -43,14 +30,14 @@ def _drawer_command():
     return ""
 
 
-def open_target(filepath, line="", use_drawer=False, mode="auto"):
+def open_target(filepath, line="", use_drawer=False, mode="auto", in_herdr=False):
     filepath = os.path.abspath(filepath)
     action = media_dispatch.resolve_action(filepath, mode=mode)
     if action == "open":
         media_dispatch.open_external(filepath)
         return
     if use_drawer:
-        drawer_cmd = _drawer_command()
+        drawer_cmd = _drawer_command(in_herdr=in_herdr)
         if drawer_cmd:
             drawer_args = [drawer_cmd]
             if mode == "open":
@@ -68,99 +55,9 @@ def open_target(filepath, line="", use_drawer=False, mode="auto"):
     if line and line.isdigit() and int(line) > 0:
         args.append("+{}".format(line))
     args.extend(["-c", "nnoremap <buffer> q <cmd>q<cr>", "--", filepath])
+    # Do not pass Kitty remote-control fd/socket into the interactive nvim overlay.
+    os.environ.pop("KITTY_LISTEN_ON", None)
     os.execvp("nvim", args)
-
-
-def herdr_focused_pane():
-    try:
-        out = subprocess.check_output(
-            ["herdr", "pane", "list"], stderr=subprocess.DEVNULL, text=True, timeout=2
-        )
-        panes = json.loads(out).get("result", {}).get("panes", [])
-    except Exception:
-        return None
-    for p in panes:
-        if p.get("focused"):
-            return p
-    pid = os.environ.get("HERDR_PANE_ID", "")
-    if pid:
-        for p in panes:
-            if p.get("pane_id") == pid:
-                return p
-    return None
-
-
-def git_root(directory):
-    if not directory or not os.path.isdir(directory):
-        return ""
-    try:
-        return subprocess.check_output(
-            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1,
-        ).strip()
-    except Exception:
-        return ""
-
-
-def parse_raw_path(raw):
-    raw = raw.strip().strip("`'\"<>()[]").rstrip(".,;:")
-    if not raw or raw.startswith(("http://", "https://", "ftp://")):
-        return "", ""
-    line = ""
-    if raw.startswith("file://"):
-        u = urlparse(raw)
-        path = unquote(u.path)
-        if u.fragment:
-            m = re.match(r"L?(\d+)", u.fragment)
-            if m:
-                line = m.group(1)
-    else:
-        path = raw
-        m = re.search(r"#L?(\d+)(?:-L?\d+)?$", path)
-        if m:
-            line = m.group(1)
-            path = path[: m.start()]
-        else:
-            m = re.search(r":(\d+)(?:-\d+)?$", path)
-            if m:
-                line = m.group(1)
-                path = path[: m.start()]
-    return os.path.expanduser(path), line
-
-
-CJK_PUNCT_RE = re.compile(r"[（），。、：；！？【】《》“”‘’]")
-
-
-def _resolve_once(raw, bases):
-    path, line = parse_raw_path(raw)
-    if not path:
-        return "", "", ""
-    candidates = [path] if os.path.isabs(path) else [os.path.join(b, path) for b in bases if b]
-    for c in candidates:
-        if os.path.isfile(c):
-            return "FILE", os.path.normpath(c), line
-    for c in candidates:
-        if os.path.isdir(c):
-            return "DIR", os.path.normpath(c), ""
-    return "MISSING", path, ""
-
-
-def resolve_candidate(raw, bases):
-    kind, resolved, line = _resolve_once(raw, bases)
-    if kind in ("FILE", "DIR"):
-        return kind, resolved, line
-    # Kitty `hints --type path` does not stop at Chinese punctuation (e.g. `foo.conf（herdr`).
-    trimmed = raw.strip().lstrip("（【《“‘`'\"<([")
-    m = CJK_PUNCT_RE.search(trimmed)
-    if m:
-        trimmed = trimmed[: m.start()]
-    if trimmed and trimmed != raw:
-        kind2, resolved2, line2 = _resolve_once(trimmed, bases)
-        if kind2 in ("FILE", "DIR"):
-            return kind2, resolved2, line2
-    return kind, resolved, line
 
 
 def run_fzf(lines, prompt, header, preview, extra_args=None):
@@ -188,58 +85,28 @@ def run_fzf(lines, prompt, header, preview, extra_args=None):
     return key, selected
 
 
-def pick_from_pane(use_drawer=False, default_mode="auto"):
-    pane = herdr_focused_pane()
+def _format_display_path(resolved, cwd, line=""):
+    home = os.path.expanduser("~")
+    if cwd and (resolved == cwd or resolved.startswith(cwd.rstrip("/") + "/")):
+        disp = os.path.relpath(resolved, cwd)
+    elif resolved.startswith(home + "/"):
+        disp = "~/" + resolved[len(home) + 1 :]
+    else:
+        disp = resolved
+    if line:
+        disp = "{}:{}".format(disp, line)
+    return disp
+
+
+def _pick_resolved_list(targets, cwd, prompt, header, use_drawer=False, default_mode="auto", in_herdr=False):
     items = []
-    if pane:
-        pane_id = pane["pane_id"]
-        cwd = pane.get("foreground_cwd") or pane.get("cwd") or os.getcwd()
-        groot = git_root(cwd)
-        bases = [b for b in (cwd, groot) if b]
-        try:
-            text = subprocess.check_output(
-                ["herdr", "pane", "read", pane_id, "--source", "recent-unwrapped", "--lines", "500"],
-                stderr=subprocess.DEVNULL,
-                text=True,
-                timeout=3,
-            )
-        except Exception:
-            text = ""
+    for t in targets:
+        line_str = str(t.start_line) if t.start_line > 0 else ""
+        disp = _format_display_path(t.path, cwd, line_str)
+        items.append("{}\t{}\t{}".format(disp, t.path, line_str))
 
-        text = ANSI_RE.sub("", text)
-        home = os.path.expanduser("~")
-        seen = set()
-        for row in reversed(text.splitlines()):
-            for m in reversed(list(PATH_PATTERNS.finditer(row))):
-                kind, resolved, line = resolve_candidate(m.group(0), bases)
-                if kind != "FILE":
-                    continue
-                key = os.path.realpath(resolved)
-                if key in seen:
-                    continue
-                seen.add(key)
-                if cwd and (resolved == cwd or resolved.startswith(cwd.rstrip("/") + "/")):
-                    disp = os.path.relpath(resolved, cwd)
-                elif resolved.startswith(home + "/"):
-                    disp = "~/" + resolved[len(home) + 1 :]
-                else:
-                    disp = resolved
-                if line:
-                    disp = "{}:{}".format(disp, line)
-                items.append("{}\t{}\t{}".format(disp, resolved, line))
-
-    action_hint = (
-        "Enter: drawer · Ctrl-O: open · Ctrl-T: terminal"
-        if use_drawer
-        else "Enter: smart · Ctrl-R: drawer · Ctrl-O: open · Ctrl-T: terminal"
-    )
-    header = (
-        "Files from conversation (most recent first) · {} · Esc: cancel".format(action_hint)
-        if items
-        else "No existing file paths found in recent conversation · Esc to close"
-    )
     preview = "~/.local/bin/md-pick --preview {2} {3}"
-    key, selected = run_fzf(items, "conv> ", header, preview, ["--delimiter=\t", "--with-nth=1"])
+    key, selected = run_fzf(items, prompt, header, preview, ["--delimiter=\t", "--with-nth=1"])
     if not selected:
         sys.exit(0)
     parts = selected.split("\t")
@@ -249,10 +116,45 @@ def pick_from_pane(use_drawer=False, default_mode="auto"):
         parts[2] if len(parts) > 2 else "",
         use_drawer=use_drawer or (key in ("ctrl-r", "ctrl-v")),
         mode=mode,
+        in_herdr=in_herdr,
     )
 
 
-def pick_markdown_in_dir(search_dir, use_drawer=False, default_mode="auto"):
+def pick_from_pane(use_drawer=False, default_mode="auto"):
+    ctx = path_resolve.discover_live_context(force_herdr=True, include_screen=False)
+    pane = ctx["focused_pane"]
+    cwd = ""
+    targets = []
+    if pane:
+        pane_id = pane["pane_id"]
+        cwd = pane.get("foreground_cwd") or pane.get("cwd") or os.getcwd()
+        text = path_resolve.herdr_pane_read(pane_id, lines=500, source="recent-unwrapped")
+        targets = path_resolve.extract_paths_from_text(
+            text, ctx["primary_bases"], ctx["fallback_bases"]
+        )
+
+    action_hint = (
+        "Enter: drawer · Ctrl-O: open · Ctrl-T: terminal"
+        if use_drawer
+        else "Enter: smart · Ctrl-R: drawer · Ctrl-O: open · Ctrl-T: terminal"
+    )
+    header = (
+        "Files from conversation (most recent first) · {} · Esc: cancel".format(action_hint)
+        if targets
+        else "No existing file paths found in recent conversation · Esc to close"
+    )
+    _pick_resolved_list(
+        targets,
+        cwd,
+        "conv> ",
+        header,
+        use_drawer=use_drawer,
+        default_mode=default_mode,
+        in_herdr=True,
+    )
+
+
+def pick_markdown_in_dir(search_dir, use_drawer=False, default_mode="auto", in_herdr=False):
     cmd = ["fd", "-t", "f"]
     for ext in media_dispatch.RENDERABLE_SCAN_EXTS:
         cmd.extend(["-e", ext])
@@ -292,7 +194,12 @@ def pick_markdown_in_dir(search_dir, use_drawer=False, default_mode="auto"):
     )
     if selected:
         mode = "open" if key == "ctrl-o" else ("terminal" if key == "ctrl-t" else default_mode)
-        open_target(selected, use_drawer=use_drawer or (key in ("ctrl-r", "ctrl-v")), mode=mode)
+        open_target(
+            selected,
+            use_drawer=use_drawer or (key in ("ctrl-r", "ctrl-v")),
+            mode=mode,
+            in_herdr=in_herdr,
+        )
 
 
 def main():
@@ -327,16 +234,70 @@ def main():
         return
 
     search_dir = "."
+    in_herdr = bool(os.environ.get("HERDR_PANE_ID") or os.environ.get("HERDR_ENV"))
     if args:
-        pane = herdr_focused_pane()
-        fcwd = (pane.get("foreground_cwd") or pane.get("cwd") or "") if pane else ""
-        bases = [fcwd, git_root(fcwd), os.getcwd()]
-        kind, resolved, line = resolve_candidate(args[0], bases)
-        if kind == "FILE":
-            open_target(resolved, line, use_drawer=use_drawer, mode=mode)
+        # Fast path: if args[0] is already an existing absolute / home / file:// file and we don't
+        # need drawer routing, skip live Kitty/Herdr subprocess discovery.
+        if not use_drawer:
+            direct = path_resolve.resolve_candidates(args[0], [], [], allow_dir=False)
+            if len(direct) == 1 and direct[0].kind == "FILE":
+                t = direct[0]
+                open_target(
+                    t.path,
+                    str(t.start_line) if t.start_line > 0 else "",
+                    use_drawer=False,
+                    mode=mode,
+                    in_herdr=in_herdr,
+                )
+                return
+
+        in_kitty = bool(
+            os.environ.get("KITTY_WINDOW_ID")
+            or os.environ.get("KITTY_LISTEN_ON")
+            or os.environ.get("TERM") == "xterm-kitty"
+        )
+        ctx = path_resolve.discover_live_context(prefer_overlay_parent=in_kitty and not in_herdr)
+        in_herdr = ctx["in_herdr"]
+        cands = path_resolve.resolve_candidates(
+            args[0],
+            ctx["primary_bases"],
+            ctx["fallback_bases"],
+            screen_text=ctx["screen_text"],
+            allow_dir=True,
+            allow_fd=True,
+        )
+        file_cands = [c for c in cands if c.kind == "FILE"]
+        if len(file_cands) == 1:
+            t = file_cands[0]
+            open_target(
+                t.path,
+                str(t.start_line) if t.start_line > 0 else "",
+                use_drawer=use_drawer,
+                mode=mode,
+                in_herdr=in_herdr,
+            )
             return
-        elif kind == "DIR":
-            search_dir = resolved
+        if len(file_cands) > 1:
+            base_cwd = ctx["primary_bases"][0] if ctx["primary_bases"] else os.getcwd()
+            action_hint = (
+                "Enter: drawer · Ctrl-O: open · Ctrl-T: terminal"
+                if use_drawer
+                else "Enter: smart · Ctrl-R: drawer · Ctrl-O: open · Ctrl-T: terminal"
+            )
+            header = "Multiple matches for '{}' · {} · Esc: cancel".format(args[0], action_hint)
+            _pick_resolved_list(
+                file_cands,
+                base_cwd,
+                "match> ",
+                header,
+                use_drawer=use_drawer,
+                default_mode=mode,
+                in_herdr=in_herdr,
+            )
+            return
+        dir_cands = [c for c in cands if c.kind == "DIR"]
+        if dir_cands:
+            search_dir = dir_cands[0].path
         else:
             sys.stderr.write("md-pick: file not found: {}\nPress Enter to close...".format(args[0]))
             sys.stderr.flush()
@@ -346,7 +307,7 @@ def main():
                 pass
             sys.exit(1)
 
-    pick_markdown_in_dir(search_dir, use_drawer=use_drawer, default_mode=mode)
+    pick_markdown_in_dir(search_dir, use_drawer=use_drawer, default_mode=mode, in_herdr=in_herdr)
 
 
 if __name__ == "__main__":

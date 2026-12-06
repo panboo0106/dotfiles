@@ -2,15 +2,12 @@
 """Open or reuse a right-side Neovim preview drawer in the active Kitty tab (pure Kitty)."""
 
 import base64
-import glob
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import unquote, urlparse
 
 EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
 os.environ["PATH"] = ":".join(EXTRA_PATHS + [os.environ.get("PATH", "")])
@@ -20,164 +17,11 @@ DRAWER_LUA = os.path.join(DRAWER_DIR, "drawer.lua")
 if DRAWER_DIR not in sys.path:
     sys.path.insert(0, DRAWER_DIR)
 import media_dispatch  # noqa: E402
-CJK_PUNCT_RE = re.compile(r"[（），。、：；！？【】《》“”‘’]")
-
-
-def find_kitty_to_args():
-    if os.environ.get("KITTY_LISTEN_ON"):
-        return []
-    socks = sorted(
-        glob.glob("/tmp/kitty.sock*"),
-        key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0,
-        reverse=True,
-    )
-    if socks:
-        return ["--to", f"unix:{socks[0]}"]
-    return []
-
-
-def kitty_pass_fds():
-    lo = os.environ.get("KITTY_LISTEN_ON", "")
-    if lo.startswith("fd:"):
-        fd_str = lo.split(":", 1)[1]
-        if fd_str.isdigit():
-            return (int(fd_str),)
-    return ()
+import path_resolve  # noqa: E402
 
 
 def kitten_rc(args, capture=False):
-    cmd = ["kitten", "@", *find_kitty_to_args(), *args]
-    pass_fds = kitty_pass_fds()
-    if capture:
-        return subprocess.check_output(
-            cmd, stderr=subprocess.DEVNULL, text=True, timeout=5, pass_fds=pass_fds
-        )
-    subprocess.check_call(
-        cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, pass_fds=pass_fds
-    )
-    return ""
-
-
-def parse_line_range(spec):
-    if not spec:
-        return 0, 0
-    m = re.match(r"^L?(\d+)(?:-L?(\d+))?$", spec.strip())
-    if not m:
-        return 0, 0
-    start = int(m.group(1))
-    end = int(m.group(2)) if m.group(2) else start
-    return start, max(start, end)
-
-
-def _parse_once(raw):
-    raw = raw.strip().strip("`'\"<>()[]").rstrip(".,;:")
-    if not raw or raw.startswith(("http://", "https://", "ftp://")):
-        return "", 0, 0
-
-    if raw.startswith("file://"):
-        u = urlparse(raw)
-        path = unquote(u.path)
-        start, end = parse_line_range(u.fragment)
-        return os.path.expanduser(path), start, end
-
-    start, end = 0, 0
-    m = re.search(r"#(L?\d+(?:-L?\d+)?)$", raw)
-    if m:
-        start, end = parse_line_range(m.group(1))
-        raw = raw[: m.start()]
-    else:
-        m = re.search(r":(\d+(?:-\d+)?)$", raw)
-        if m:
-            start, end = parse_line_range(m.group(1))
-            raw = raw[: m.start()]
-
-    return os.path.expanduser(raw), start, end
-
-
-def parse_target(raw):
-    return _parse_once(raw)
-
-
-def git_root(directory):
-    if not directory or not os.path.isdir(directory):
-        return ""
-    try:
-        return subprocess.check_output(
-            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1,
-        ).strip()
-    except Exception:
-        return ""
-
-
-def locate_target_tab(ls_data):
-    win_id_env = os.environ.get("KITTY_WINDOW_ID", "")
-    target_wid = int(win_id_env) if win_id_env.isdigit() else None
-
-    if target_wid is not None:
-        for os_win in ls_data:
-            for tab in os_win.get("tabs", []):
-                for win in tab.get("windows", []):
-                    if win.get("id") == target_wid:
-                        return tab, win
-
-    for predicate in (lambda w: w.get("is_focused"), lambda w: w.get("is_active"), lambda _: True):
-        for os_win in ls_data:
-            if not predicate(os_win):
-                continue
-            for tab in os_win.get("tabs", []):
-                if tab.get("is_active"):
-                    active_win = next(
-                        (w for w in tab.get("windows", []) if w.get("is_active")),
-                        tab.get("windows", [None])[0],
-                    )
-                    return tab, active_win
-    return None, None
-
-
-def window_cwd(win):
-    if not win:
-        return ""
-    for proc in win.get("foreground_processes", []):
-        if proc.get("cwd"):
-            return proc["cwd"]
-    return win.get("cwd", "")
-
-
-def _resolve_path(path, bases):
-    if not path:
-        return ""
-    if os.path.isabs(path):
-        return os.path.normpath(path) if os.path.isfile(path) else ""
-    for base in bases:
-        cand = os.path.normpath(os.path.join(base, path))
-        if os.path.isfile(cand):
-            return cand
-    return ""
-
-
-def resolve_target(raw, source_win):
-    cwd = window_cwd(source_win)
-    bases = [b for b in (cwd, git_root(cwd), os.getcwd()) if b]
-
-    path, start, end = _parse_once(raw)
-    resolved = _resolve_path(path, bases)
-    if resolved:
-        return resolved, start, end
-
-    trimmed = raw.strip().lstrip("（【《“‘`'\"<([")
-    m = CJK_PUNCT_RE.search(trimmed)
-    if m:
-        trimmed = trimmed[: m.start()]
-    if trimmed and trimmed != raw:
-        path2, start2, end2 = _parse_once(trimmed)
-        resolved2 = _resolve_path(path2, bases)
-        if resolved2:
-            return resolved2, start2, end2
-
-    return "", 0, 0
+    return path_resolve.kitten_rc(args, capture=capture, timeout=5)
 
 
 def nvim_server_alive(sock):
@@ -287,16 +131,25 @@ def main():
         sys.stderr.write("usage: kitty-drawer [--open|--terminal] <file-or-url>\n")
         sys.exit(2)
 
-    ls_data = json.loads(kitten_rc(["ls"], capture=True))
-    tab, source_win = locate_target_tab(ls_data)
+    ctx = path_resolve.discover_live_context(prefer_overlay_parent=False)
+    tab, source_win = path_resolve.locate_kitty_tab_and_window(ctx["ls_data"])
     if not tab:
         sys.stderr.write("kitty-drawer: no active kitty tab found\n")
         sys.exit(1)
 
-    filepath, start_line, end_line = resolve_target(raw_args[0], source_win)
-    if not filepath:
+    res = path_resolve.resolve_best(
+        raw_args[0],
+        ctx["primary_bases"],
+        ctx["fallback_bases"],
+        screen_text=ctx["screen_text"],
+        allow_dir=False,
+        allow_fd=True,
+    )
+    if res.kind != "FILE":
         sys.stderr.write(f"kitty-drawer: file not found: {raw_args[0]}\n")
         sys.exit(1)
+
+    filepath, start_line, end_line = res.path, res.start_line, res.end_line
 
     action = media_dispatch.resolve_action(filepath, mode=mode, kitty_graphics=True)
     if action == "open":

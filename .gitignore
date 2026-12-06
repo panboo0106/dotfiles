@@ -34,6 +34,7 @@
 .local/share/term-drawer/*
 !.local/share/term-drawer/drawer.lua
 !.local/share/term-drawer/media_dispatch.py
+!.local/share/term-drawer/path_resolve.py
 .npm/
 .nvm/
 .orbstack/

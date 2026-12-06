@@ -9,7 +9,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from urllib.parse import unquote, urlparse
 
 EXTRA_PATHS = ["/opt/homebrew/bin", "/usr/local/bin", os.path.expanduser("~/.local/bin")]
 os.environ["PATH"] = ":".join(EXTRA_PATHS + [os.environ.get("PATH", "")])
@@ -19,110 +18,7 @@ DRAWER_LUA = os.path.join(DRAWER_DIR, "drawer.lua")
 if DRAWER_DIR not in sys.path:
     sys.path.insert(0, DRAWER_DIR)
 import media_dispatch  # noqa: E402
-CJK_PUNCT_RE = re.compile(r"[（），。、：；！？【】《》“”‘’]")
-
-
-def parse_line_range(spec):
-    if not spec:
-        return 0, 0
-    m = re.match(r"^L?(\d+)(?:-L?(\d+))?$", spec.strip())
-    if not m:
-        return 0, 0
-    start = int(m.group(1))
-    end = int(m.group(2)) if m.group(2) else start
-    return start, max(start, end)
-
-
-def _parse_once(raw):
-    raw = raw.strip().strip("`'\"<>()[]").rstrip(".,;:")
-    if not raw or raw.startswith(("http://", "https://", "ftp://")):
-        return "", 0, 0
-
-    if raw.startswith("file://"):
-        u = urlparse(raw)
-        path = unquote(u.path)
-        start, end = parse_line_range(u.fragment)
-        return os.path.expanduser(path), start, end
-
-    start, end = 0, 0
-    m = re.search(r"#(L?\d+(?:-L?\d+)?)$", raw)
-    if m:
-        start, end = parse_line_range(m.group(1))
-        raw = raw[: m.start()]
-    else:
-        m = re.search(r":(\d+(?:-\d+)?)$", raw)
-        if m:
-            start, end = parse_line_range(m.group(1))
-            raw = raw[: m.start()]
-
-    return os.path.expanduser(raw), start, end
-
-
-def git_root(directory):
-    if not directory or not os.path.isdir(directory):
-        return ""
-    try:
-        return subprocess.check_output(
-            ["git", "-C", directory, "rev-parse", "--show-toplevel"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=1,
-        ).strip()
-    except Exception:
-        return ""
-
-
-def herdr_panes():
-    out = subprocess.check_output(
-        ["herdr", "pane", "list"], stderr=subprocess.DEVNULL, text=True, timeout=3
-    )
-    return json.loads(out).get("result", {}).get("panes", [])
-
-
-def find_target_pane(panes):
-    for p in panes:
-        if p.get("focused"):
-            return p
-    pid = os.environ.get("HERDR_PANE_ID", "")
-    if pid:
-        for p in panes:
-            if p.get("pane_id") == pid:
-                return p
-    return panes[0] if panes else None
-
-
-def _resolve_path(path, bases):
-    if not path:
-        return ""
-    if os.path.isabs(path):
-        return os.path.normpath(path) if os.path.isfile(path) else ""
-    for base in bases:
-        cand = os.path.normpath(os.path.join(base, path))
-        if os.path.isfile(cand):
-            return cand
-    return ""
-
-
-def resolve_target(raw, pane):
-    cwd = (pane.get("foreground_cwd") or pane.get("cwd") or "") if pane else ""
-    bases = [b for b in (cwd, git_root(cwd), os.getcwd()) if b]
-
-    path, start, end = _parse_once(raw)
-    resolved = _resolve_path(path, bases)
-    if resolved:
-        return resolved, start, end
-
-    trimmed = raw.strip().lstrip("（【《“‘`'\"<([")
-    m = CJK_PUNCT_RE.search(trimmed)
-    if m:
-        trimmed = trimmed[: m.start()]
-    if trimmed and trimmed != raw:
-        path2, start2, end2 = _parse_once(trimmed)
-        resolved2 = _resolve_path(path2, bases)
-        if resolved2:
-            return resolved2, start2, end2
-
-    return "", 0, 0
+import path_resolve  # noqa: E402
 
 
 def private_sock_dir():
@@ -274,16 +170,26 @@ def main():
         sys.stderr.write("usage: herdr-drawer [--open|--terminal] <file-or-url>\n")
         sys.exit(2)
 
-    panes = herdr_panes()
-    source_pane = find_target_pane(panes)
+    ctx = path_resolve.discover_live_context(force_herdr=True)
+    panes = ctx["panes"]
+    source_pane = ctx["focused_pane"]
     if not source_pane:
         sys.stderr.write("herdr-drawer: no active herdr pane found\n")
         sys.exit(1)
 
-    filepath, start_line, end_line = resolve_target(raw_args[0], source_pane)
-    if not filepath:
+    res = path_resolve.resolve_best(
+        raw_args[0],
+        ctx["primary_bases"],
+        ctx["fallback_bases"],
+        screen_text=ctx["screen_text"],
+        allow_dir=False,
+        allow_fd=True,
+    )
+    if res.kind != "FILE":
         sys.stderr.write(f"herdr-drawer: file not found: {raw_args[0]}\n")
         sys.exit(1)
+
+    filepath, start_line, end_line = res.path, res.start_line, res.end_line
 
     action = media_dispatch.resolve_action(filepath, mode=mode, kitty_graphics=True)
     if action == "open":
