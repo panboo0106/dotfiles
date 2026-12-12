@@ -31,8 +31,8 @@ PATH_PATTERNS = re.compile(
     "|".join(
         [
             r"file://[^\s\)\]>'\"`—–―…]+",
-            r"(?:~|\.{1,2})?/[^\s\)\]>'\"`,;，。、：；！？（）【】《》「」『』—–―…]+",
-            r"[A-Za-z0-9_.@\u4e00-\u9fff-]+(?:/[A-Za-z0-9_.@\u4e00-\u9fff-]+)+(?::\d+(?:-\d+)?)?(?:#L?\d+(?:-L?\d+)?)?",
+            r"(?:~|\.{1,2})?/(?:[^\s\)\]>'\"`,;，。、：；！？（）【】《》「」『』—–―…]|？(?=\.[A-Za-z0-9]|/))+",
+            r"[A-Za-z0-9_.@\u4e00-\u9fff-]+(?:/(?:[A-Za-z0-9_.@\u4e00-\u9fff-]|？(?=\.[A-Za-z0-9]|/))+)+(?::\d+(?:-\d+)?)?(?:#L?\d+(?:-L?\d+)?)?",
             r"\b[A-Za-z0-9_.-]+\.(?:md|markdown|mmd|html|htm|svg|png|jpg|jpeg|gif|webp|avif|txt|toml|yaml|yml|json|lua|sh|py|go|rs|ts|tsx|js|jsx|conf|log|csv|sql)\b(?::\d+(?:-\d+)?)?",
         ]
     )
@@ -429,19 +429,40 @@ def _resolve_osc8_for_raw(raw, screen_text, allow_dir=True):
     return matches
 
 
-def _build_joined_lines(plain_lines):
-    """Build candidate lines combining individual lines with wrapped 2-line joins."""
+def _build_joined_lines(plain_lines, max_span=4):
+    """Build candidate lines combining individual lines with wrapped 2..max_span-line joins."""
     joined = []
     n = len(plain_lines)
     for i, line in enumerate(plain_lines):
         joined.append(line)
-        if i + 1 < n:
-            left = RIGHT_GUTTER_RE.sub("", line)
-            right = LEFT_GUTTER_RE.sub("", plain_lines[i + 1])
-            if left and right:
-                # Direct join (path wrapped mid-word/segment) and space join (wrapped at space).
-                joined.append(left + right)
-                joined.append(left + " " + right)
+        if i + 1 >= n:
+            continue
+        left = RIGHT_GUTTER_RE.sub("", line)
+        right = LEFT_GUTTER_RE.sub("", plain_lines[i + 1])
+        if not (left and right):
+            continue
+        # Direct join (path wrapped mid-word/segment) and space join (wrapped at space).
+        combos = [left + right, left + " " + right]
+        joined.extend(combos)
+        if "/" not in left:
+            continue
+        # Extend to 3..max_span lines when the starting line contains a path separator.
+        for span in range(3, max_span + 1):
+            if i + span > n:
+                break
+            nxt = LEFT_GUTTER_RE.sub("", plain_lines[i + span - 1])
+            if not nxt:
+                break
+            next_combos = []
+            for prefix in combos:
+                trimmed_prefix = RIGHT_GUTTER_RE.sub("", prefix)
+                if trimmed_prefix:
+                    next_combos.append(trimmed_prefix + nxt)
+                    next_combos.append(trimmed_prefix + " " + nxt)
+            if not next_combos:
+                break
+            joined.extend(next_combos)
+            combos = next_combos
     return joined
 
 
@@ -458,8 +479,8 @@ def _extract_space_abs_from_line(line, bases=None, allow_dir=False):
         segment = rest[: stop.start()] if stop else rest
         if " " not in segment:
             continue
-        # Backtrack word-by-word (capped at 16 tokens) from longest prefix to find existing path.
-        tokens = segment.split(" ")[:16]
+        # Backtrack word-by-word (capped at 24 tokens) from longest prefix to find existing path.
+        tokens = segment.split(" ")[:24]
         for k in range(len(tokens), 1, -1):
             trial = " ".join(tokens[:k])
             found = _resolve_in_bases(trial, bases, allow_dir=allow_dir)
