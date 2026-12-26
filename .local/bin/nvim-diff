@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Launch Neovim Diffview in the current git repo (for Kitty overlay & Herdr popup/pane).
+# Usage: nvim-diff [diffview-args...]
+#   No args: opens DiffviewOpen if working tree has changes, otherwise HEAD~1..HEAD.
+set -euo pipefail
+
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+
+if ! git_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+  printf 'nvim-diff: not inside a git repository (%s)\n' "$PWD" >&2
+  if [ -t 0 ] && [ -t 1 ]; then
+    printf 'Press any key to close...'
+    read -r -n 1 -s _ || true
+    printf '\n'
+  fi
+  exit 1
+fi
+
+cd "$git_root"
+
+diffview_cmd="DiffviewOpen"
+if [ "$#" -gt 0 ]; then
+  escaped=""
+  for arg in "$@"; do
+    escaped+=" $(printf '%q' "$arg")"
+  done
+  diffview_cmd="DiffviewOpen${escaped}"
+elif [ -z "$(git status --porcelain 2>/dev/null)" ]; then
+  if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+    diffview_cmd="DiffviewOpen HEAD~1..HEAD"
+  fi
+fi
+
+# Trigger Diffview after LazyVim VeryLazy finishes so Snacks/gitsigns are ready,
+# and quit Neovim cleanly once Diffview closes (safe :qa protects unsaved edits).
+export NVIM_DIFF_CMD="$diffview_cmd"
+exec nvim -c 'lua
+  local cmd = vim.env.NVIM_DIFF_CMD or "DiffviewOpen"
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "DiffviewViewClosed",
+    once = true,
+    callback = function()
+      vim.schedule(function()
+        local ok, err = pcall(vim.cmd, "qa")
+        if not ok then
+          vim.notify("Unsaved changes remain (:qa! to discard): " .. tostring(err), vim.log.levels.WARN)
+        end
+      end)
+    end,
+  })
+  local opened = false
+  local function open_diff()
+    if opened then return end
+    opened = true
+    vim.schedule(function()
+      vim.cmd(cmd)
+    end)
+  end
+  vim.api.nvim_create_autocmd("User", {
+    pattern = "VeryLazy",
+    once = true,
+    callback = open_diff,
+  })
+  -- Fallback if VeryLazy already fired before -c ran
+  if vim.g.did_very_lazy then
+    open_diff()
+  end
+'

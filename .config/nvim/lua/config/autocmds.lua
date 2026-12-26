@@ -11,3 +11,14 @@ vim.api.nvim_create_autocmd("FileType", {
     vim.opt_local.spell = false
   end,
 })
+
+-- Auto-reload buffers modified externally (e.g. by AI agents in sibling panes/tabs).
+-- Covers focus switches, buffer switches, leaving :terminal, and idle splits.
+vim.api.nvim_create_autocmd({ "FocusGained", "BufEnter", "TermLeave", "CursorHold" }, {
+  group = vim.api.nvim_create_augroup("ExternalFileReload", { clear = true }),
+  callback = function()
+    if vim.fn.mode() ~= "c" and vim.bo.buftype == "" then
+      vim.cmd("silent! checktime")
+    end
+  end,
+})

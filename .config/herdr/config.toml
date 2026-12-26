@@ -39,3 +39,15 @@ key = "prefix+shift+m"
 type = "pane"
 command = "~/.local/bin/md-pick"
 
+[[keys.command]]
+key = "prefix+d"
+type = "popup"
+command = "~/.local/bin/nvim-diff"
+width = "92%"
+height = "92%"
+
+[[keys.command]]
+key = "prefix+alt+d"
+type = "pane"
+command = "~/.local/bin/nvim-diff"
+

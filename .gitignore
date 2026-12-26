@@ -28,6 +28,7 @@
 !.local/bin/md-pick
 !.local/bin/kitty-drawer
 !.local/bin/herdr-drawer
+!.local/bin/nvim-diff
 !.local/share/
 .local/share/*
 !.local/share/term-drawer/
@@ -139,3 +140,9 @@ Google Drive/
 .python-version
 .pyenv/
 .claude
+.pi/*
+!.pi/agent/
+.pi/agent/*
+!.pi/agent/extensions/
+.pi/agent/extensions/*
+!.pi/agent/extensions/kitty-agent-status.ts
